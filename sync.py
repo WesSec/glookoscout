@@ -79,14 +79,17 @@ def dismiss_cookie_banner(driver, timeout=10):
 _UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _LOWER = "abcdefghijklmnopqrstuvwxyz"
 
-def _xpath_text_contains(text):
-    """Case-insensitive XPath predicate on an element's normalized text."""
-    return f"contains(translate(normalize-space(.), '{_UPPER}', '{_LOWER}'), '{text.lower()}')"
+def _xpath_text_contains(text, node="normalize-space(.)"):
+    """Case-insensitive XPath 'contains' on an element's text (or another node, e.g. @aria-label)."""
+    return f"contains(translate({node}, '{_UPPER}', '{_LOWER}'), '{text.lower()}')"
 
-# Tried in order: exact current label first, then looser fallbacks in case
-# Glooko renames the button (e.g. "Upload LibreView data", "LibreView upload").
+# Tried in order. Since Dec 2026 Glooko shows an icon-only button with
+# aria-label="Upload Abbott CSV"; older versions had the visible text
+# "Upload LibreView Data". Looser fallbacks cover further renames.
 UPLOAD_BUTTON_SELECTORS = [
+    f"//button[{_xpath_text_contains('upload abbott csv', '@aria-label')}]",
     f"//button[{_xpath_text_contains('Upload LibreView Data')}]",
+    f"//*[self::button or self::a or @role='button'][{_xpath_text_contains('abbott', '@aria-label')} or {_xpath_text_contains('libreview', '@aria-label')}]",
     f"//*[self::button or self::a or @role='button'][{_xpath_text_contains('libreview')}]",
 ]
 
@@ -146,7 +149,7 @@ def save_debug_info(driver):
         labels = []
         for el in driver.find_elements(By.XPATH, "//button | //a[@role='button']"):
             try:
-                text = " ".join(el.text.split())
+                text = " ".join((el.text or el.get_attribute("aria-label") or "").split())
                 if text and el.is_displayed() and text not in labels:
                     labels.append(text[:40])
             except Exception:
