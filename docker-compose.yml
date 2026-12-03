@@ -8,5 +8,8 @@ services:
       - TZ=Europe/Amsterdam
     env_file:
       - .env 
+    # Screenshots/HTML of the Glooko page are saved here when an upload fails
+    volumes:
+      - ./debug:/app/debug
     # Optional: Prevents the container from restarting infinitely if Nightscout is down
     restart: "no"
