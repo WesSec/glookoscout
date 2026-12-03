@@ -87,3 +87,4 @@ tests/
 treatments_sample.json
 sync.log
 login_debug.png
+debug/

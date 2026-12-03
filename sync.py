@@ -35,6 +35,7 @@ APPRISE_URL = os.getenv("APPRISE_URL")
 UPTIME_KUMA_URL = os.getenv("UPTIME_KUMA_URL")
 
 OUTPUT_FILE = "nightscout_history.csv"
+DEBUG_DIR = os.getenv("DEBUG_DIR", "debug")
 
 def send_notification(title, body):
     """Sends a notification if APPRISE_URL is configured."""
@@ -74,6 +75,93 @@ def dismiss_cookie_banner(driver, timeout=10):
         except Exception:
             continue
     return False
+
+_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_LOWER = "abcdefghijklmnopqrstuvwxyz"
+
+def _xpath_text_contains(text):
+    """Case-insensitive XPath predicate on an element's normalized text."""
+    return f"contains(translate(normalize-space(.), '{_UPPER}', '{_LOWER}'), '{text.lower()}')"
+
+# Tried in order: exact current label first, then looser fallbacks in case
+# Glooko renames the button (e.g. "Upload LibreView data", "LibreView upload").
+UPLOAD_BUTTON_SELECTORS = [
+    f"//button[{_xpath_text_contains('Upload LibreView Data')}]",
+    f"//*[self::button or self::a or @role='button'][{_xpath_text_contains('libreview')}]",
+]
+
+def wait_for_login(driver, timeout=30):
+    """Waits until we've left the sign-in page; raises with Glooko's error text if not."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if "/users/sign_in" not in driver.get_current_url():
+            return
+        time.sleep(1)
+
+    message = ""
+    for selector in (".alert", ".flash", "[role='alert']", ".error", ".notice"):
+        try:
+            if driver.is_element_visible(selector):
+                message = driver.get_text(selector).strip()
+                if message:
+                    break
+        except Exception:
+            continue
+    raise RuntimeError(
+        "Login did not complete: still on the sign-in page after "
+        f"{timeout}s. Glooko said: {repr(message) if message else '(no error message shown)'}. "
+        "Check GLOOKO_EMAIL/GLOOKO_PASSWORD, or run with HEADLESS_BROWSER=False "
+        "to check for a captcha or verification step."
+    )
+
+def find_upload_button(driver, timeout=30):
+    """Returns the XPath of the first visible LibreView upload button."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for selector in UPLOAD_BUTTON_SELECTORS:
+            if driver.is_element_visible(selector, by="xpath"):
+                return selector
+        time.sleep(1)
+    raise RuntimeError(
+        f"LibreView upload button not found after {timeout}s on "
+        f"{driver.get_current_url()} (page title: {driver.get_title()!r})."
+    )
+
+def save_debug_info(driver):
+    """Saves a screenshot and page HTML to DEBUG_DIR and returns a short summary.
+
+    The files can contain personal health data, so they stay local and are
+    never sent in notifications. Only the URL, title and button labels are
+    included in the returned summary.
+    """
+    try:
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        screenshot = os.path.join(DEBUG_DIR, f"glooko-{stamp}.png")
+        page_html = os.path.join(DEBUG_DIR, f"glooko-{stamp}.html")
+        driver.save_screenshot(screenshot)
+        with open(page_html, "w", encoding="utf-8") as f:
+            f.write(driver.get_page_source())
+
+        labels = []
+        for el in driver.find_elements(By.XPATH, "//button | //a[@role='button']"):
+            try:
+                text = " ".join(el.text.split())
+                if text and el.is_displayed() and text not in labels:
+                    labels.append(text[:40])
+            except Exception:
+                continue
+
+        summary = (
+            f"URL: {driver.get_current_url()}\n"
+            f"Title: {driver.get_title()}\n"
+            f"Visible buttons: {', '.join(labels[:20]) or '(none)'}"
+        )
+        logger.error(f"Debug info saved to {screenshot} and {page_html}\n{summary}")
+        return summary
+    except Exception as debug_error:
+        logger.warning(f"Could not save debug info: {debug_error}")
+        return ""
 
 def check_nightscout_units():
     logger.info(f"Checking Nightscout configuration at {NIGHTSCOUT_URL}...")
@@ -186,11 +274,12 @@ def upload_to_glooko():
         driver.type("#user_password", GLOOKO_PASSWORD)
         driver.click("#sign-in-button")
 
+        wait_for_login(driver)
+
         # Glooko's frontend uses hashed CSS-module class names (e.g.
         # AbbottCSVButton_abbottCsvUpload) that change on deploys, so match
-        # the button by its visible text instead.
-        upload_button_selector = "//button[contains(normalize-space(.), 'Upload LibreView Data')]"
-        driver.wait_for_element_visible(upload_button_selector, by="xpath", timeout=15)
+        # the button by its visible text instead (case-insensitive, button or link).
+        upload_button_selector = find_upload_button(driver)
         logger.info("Login successful. Initiating LibreView Upload...")
 
         # The OneTrust banner can (re)appear after login and its dark overlay
@@ -241,6 +330,9 @@ def upload_to_glooko():
 
     except Exception as e:
         logger.error(f"An error occurred during upload: {e}")
+        context = save_debug_info(driver)
+        if context:
+            e = f"{e}\n\n{context}"
         send_notification("GlookoScout Upload Error", f"An exception occurred during browser automation, if this persists, open a github issue:\n{e}")
     finally:
         try:

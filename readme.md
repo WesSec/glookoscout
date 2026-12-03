@@ -58,6 +58,8 @@ By default, the script runs in headless mode (the browser is hidden). If you enc
 
 The script handles the Glooko cookie-consent (OneTrust) banner defensively: the banner can appear (or reappear) after login and its overlay would otherwise intercept clicks on the upload button. The banner is dismissed automatically before login and again before the upload, and the upload-button click is retried up to 3 times before the run is reported as failed.
 
+If the login or upload step fails, the script saves a screenshot and the page HTML to the `debug/` folder (override with `DEBUG_DIR`) and logs the current URL, page title and visible button labels. These files can contain personal health data: they stay on your machine and are never sent in notifications. With Docker Compose, `./debug` is mounted into the container.
+
 Failure notifications sent via Apprise are HTML-escaped, so they are safe for HTML-parsing targets such as Telegram.
 
 ### Automation
